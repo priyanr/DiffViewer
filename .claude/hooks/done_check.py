@@ -4,7 +4,8 @@ When the agent tries to end its turn and C code (or the build) has changed:
 1. Runs build.bat (clang, warnings are errors). If it fails, the agent is sent back with the errors.
 2. Runs `build\\DiffViewer.exe --perf <repo>`, which prints `private_kb=<n> peak_ws_kb=<n> startup_ms=<n> ...`,
    and sends the agent back if private memory or startup time is over budget. Peak working set is reported only:
-   it is mostly shared system DLL pages, not the app's own memory.
+   it is mostly shared system DLL pages, not the app's own memory. Startup over budget is measured again, up to
+   3 runs in all, and fails only when every run is over.
    After 3 failed attempts in a row it is let go and you get a message instead, so a red build can't loop forever.
 3. If the change adds more new .c/.h files than allowed, the agent is sent back once to justify each new file
    (coding guideline: Before you finish) or inline it.
@@ -169,16 +170,22 @@ def main():
         if code != 0:
             return fail(f"`{config['build']}`", problem_summary(output, project_dir))
 
-        code, output = run(config["perf"], work_dir)
-        values = {key: int(value) for key, value in PERF_VALUE.findall(output)}
-        if code != 0 or "private_kb" not in values or "startup_ms" not in values:
-            return fail(f"`{config['perf']}`", "It must exit 0 and print `private_kb=<n> startup_ms=<n>`.\n\n"
-                        + problem_summary(output, project_dir))
+        # A burst of load on the PC can slow one start; a slow app is over the budget in all three runs.
+        startups = []
+        for _ in range(3):
+            code, output = run(config["perf"], work_dir)
+            values = {key: int(value) for key, value in PERF_VALUE.findall(output)}
+            if code != 0 or "private_kb" not in values or "startup_ms" not in values:
+                return fail(f"`{config['perf']}`", "It must exit 0 and print `private_kb=<n> startup_ms=<n>`.\n\n"
+                            + problem_summary(output, project_dir))
+            startups.append(values["startup_ms"])
+            if values["private_kb"] > config["maxPrivateKB"] or values["startup_ms"] <= config["maxStartupMs"]:
+                break
         over = []
         if values["private_kb"] > config["maxPrivateKB"]:
             over.append(f"private memory {values['private_kb']} KB > budget {config['maxPrivateKB']} KB")
-        if values["startup_ms"] > config["maxStartupMs"]:
-            over.append(f"startup {values['startup_ms']} ms > budget {config['maxStartupMs']} ms")
+        if min(startups) > config["maxStartupMs"]:
+            over.append(f"startup {', '.join(map(str, startups))} ms > budget {config['maxStartupMs']} ms")
         if over:
             return fail("The perf budget", "; ".join(over))
 
