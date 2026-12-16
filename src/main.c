@@ -600,12 +600,12 @@ static void fill_bytes(HDC dc, const char *s, int len, int n, int from_byte, int
     fill(dc, &mark, color);
 }
 
-static int find_in_line(const DiffResult *d, int line, int from, int dir);
+static int find_in_line(const DiffResult *d, int line, int new_side, int from, int dir);
 
 // Draws one diff line's text at x (scrolled), clipped to `clip`, highlighted unless it is plain text.
 static void draw_code(HDC dc, const DiffResult *d, int index, int new_side, int x, int y, const RECT *clip)
 {
-    const DiffLine *line = &d->lines[index];
+    const DiffLine *line = diff_line(d, index, new_side);
     const char *s = d->text + line->offset;
     int len = (int)line->length < 8192 ? (int)line->length : 8192;
     int n = utf8_to_wide(s, len, line_text, 8192);
@@ -630,9 +630,15 @@ static void draw_code(HDC dc, const DiffResult *d, int index, int new_side, int 
     for (; lo < d->word_span_count && d->word_spans[lo].line == index; lo++)
         fill_bytes(dc, s, len, n, d->word_spans[lo].start, d->word_spans[lo].end, x, clip, tab_w, word_bg);
     if (app.find_open && app.find_len) {
-        for (int m = find_in_line(d, index, 0, 1); m >= 0; m = find_in_line(d, index, m + 1, 1))
+        // find_off is an offset in the new text, so the old text's matches are counted along with the new ones.
+        int new_m = find_in_line(d, index, 1, 0, 1);
+        for (int m = find_in_line(d, index, new_side, 0, 1); m >= 0; m = find_in_line(d, index, new_side, m + 1, 1)) {
+            int current = index == app.find_line && new_m == app.find_off;
             fill_bytes(dc, s, len, n, m, m + app.find_len, x, clip, tab_w,
-                       index == app.find_line && m == app.find_off ? app.theme->find_current_bg : app.theme->find_bg);
+                       current ? app.theme->find_current_bg : app.theme->find_bg);
+            if (new_m >= 0)
+                new_m = find_in_line(d, index, 1, new_m + 1, 1);
+        }
     }
     int first_line, first_off, last_line, last_off;
     if (sel_range(&first_line, &first_off, &last_line, &last_off) && index >= first_line && index <= last_line &&
@@ -807,9 +813,15 @@ static void sel_clear(void)
     app.sel_caret_off = app.sel_anchor_off;
 }
 
-static int line_bytes(const DiffResult *d, int line)
+static int line_bytes(const DiffLine *line)
 {
-    return d->lines[line].kind == LINE_GAP ? 0 : (int)d->lines[line].length;
+    return line->kind == LINE_GAP ? 0 : (int)line->length;
+}
+
+// A line's text on the side the selection is on.
+static const DiffLine *sel_line(const DiffResult *d, int line)
+{
+    return diff_line(d, line, !app.side_by_side || app.sel_side);
 }
 
 // Whether the selection takes the text of this line: side by side it only covers the side it started on.
@@ -850,8 +862,9 @@ static int diff_hit(int x, int y, int *line, int *off)
         *line = row;
         text_x = unified_gutter(&old_right, &new_right, &marker_x);
     }
-    const char *s = d->text + d->lines[*line].offset;
-    int len = line_bytes(d, *line) < 8192 ? line_bytes(d, *line) : 8192;
+    const DiffLine *text = sel_line(d, *line);
+    const char *s = d->text + text->offset;
+    int len = line_bytes(text) < 8192 ? line_bytes(text) : 8192;
     int n = utf8_to_wide(s, len, line_text, 8192);
     int tab_w = 4 * app.char_w, tx = x - (text_x - app.diff_left);
 
@@ -899,8 +912,9 @@ static int word_class(unsigned char c)
 static void select_word(int line, int off)
 {
     const DiffResult *d = app.diff;
-    const char *s = d->text + d->lines[line].offset;
-    int len = line_bytes(d, line) < 8192 ? line_bytes(d, line) : 8192;
+    const DiffLine *text = sel_line(d, line);
+    const char *s = d->text + text->offset;
+    int len = line_bytes(text) < 8192 ? line_bytes(text) : 8192;
     if (len == 0)
         return;
     int a = off < len ? off : len - 1, b = a + 1, cls = word_class((unsigned char)s[a]);
@@ -921,7 +935,7 @@ static void select_all(void)
         return;
     app.sel_anchor_line = app.sel_anchor_off = 0;
     app.sel_caret_line = app.diff->line_count - 1;
-    app.sel_caret_off = line_bytes(app.diff, app.sel_caret_line);
+    app.sel_caret_off = line_bytes(sel_line(app.diff, app.sel_caret_line));
     InvalidateRect(app.diff_wnd, NULL, FALSE);
 }
 
@@ -933,7 +947,7 @@ static void copy_selection(void)
     const DiffResult *d = app.diff;
     int cap = 1;  // wide chars never outnumber the bytes; 2 more per line for the line break
     for (int i = first_line; i <= last_line; i++)
-        cap += line_bytes(d, i) + 2;
+        cap += line_bytes(sel_line(d, i)) + 2;
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)cap * sizeof(wchar_t));
     if (!mem)
         fatal(L"Allocating the clipboard text");
@@ -942,8 +956,8 @@ static void copy_selection(void)
     for (int i = first_line; i <= last_line; i++) {
         if (!sel_takes_line(d, i))
             continue;
-        const char *s = d->text + d->lines[i].offset;
-        int len = line_bytes(d, i);
+        const char *s = d->text + sel_line(d, i)->offset;
+        int len = line_bytes(sel_line(d, i));
         int from = i == first_line ? first_off : 0, to = i == last_line && last_off < len ? last_off : len;
         if (to == len && to > from && s[to - 1] == '\r')
             to--;  // CRLF files: the line break is added below
@@ -968,10 +982,11 @@ static void copy_selection(void)
 // ---- find ------------------------------------------------------------------------------------
 
 // Match start in `line` at or after byte `from` (dir +1), or before it (dir -1); -1 when there is none.
-static int find_in_line(const DiffResult *d, int line, int from, int dir)
+static int find_in_line(const DiffResult *d, int line, int new_side, int from, int dir)
 {
-    const char *s = d->text + d->lines[line].offset;
-    int len = line_bytes(d, line) < 8192 ? line_bytes(d, line) : 8192;
+    const DiffLine *text = diff_line(d, line, new_side);
+    const char *s = d->text + text->offset;
+    int len = line_bytes(text) < 8192 ? line_bytes(text) : 8192;
     int i = dir > 0 ? from : (from - 1 < len - app.find_len ? from - 1 : len - app.find_len);
     for (; i >= 0 && i + app.find_len <= len; i += dir) {
         int k = 0;
@@ -996,7 +1011,7 @@ static void find_recount(void)
     if (!d || d->error[0] || !app.find_len)
         return;
     for (int line = 0; line < d->line_count; line++) {
-        for (int m = find_in_line(d, line, 0, 1); m >= 0; m = find_in_line(d, line, m + 1, 1)) {
+        for (int m = find_in_line(d, line, 1, 0, 1); m >= 0; m = find_in_line(d, line, 1, m + 1, 1)) {
             app.find_total++;
             if (line == app.find_line && m == app.find_off)
                 app.find_index = app.find_total;
@@ -1037,7 +1052,7 @@ static int find_step(int dir)
     // k = n visits the starting line again, for its matches on the far side of the current one.
     for (int k = 0; k <= n; k++) {
         int i = ((line + dir * k) % n + n) % n;
-        int m = find_in_line(d, i, k == 0 ? off : dir > 0 ? 0 : 0x7FFFFFFF, dir);
+        int m = find_in_line(d, i, 1, k == 0 ? off : dir > 0 ? 0 : 0x7FFFFFFF, dir);
         if (m < 0)
             continue;
         app.find_line = i;
@@ -1080,7 +1095,7 @@ static void find_show(void)
     if (sel_range(&first_line, &first_off, &last_line, &last_off) && first_line == last_line) {
         wchar_t seed[256];
         int bytes = last_off - first_off < 255 ? last_off - first_off : 255;
-        int n = utf8_to_wide(app.diff->text + app.diff->lines[first_line].offset + first_off, bytes, seed, 255);
+        int n = utf8_to_wide(app.diff->text + sel_line(app.diff, first_line)->offset + first_off, bytes, seed, 255);
         seed[n] = 0;
         SetWindowTextW(app.edits[EDIT_FIND], seed);  // EN_CHANGE runs the search
     }

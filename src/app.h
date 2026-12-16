@@ -91,6 +91,7 @@ typedef struct {
     const char *text;       // git diff output
     DiffLine *lines;
     int line_count;
+    DiffLine *old_lines;    // made with -w: `lines` with the old file's text for the unchanged rows; NULL when the same
     LineNumbers *checkpoints;
     SideRow *side;
     int side_count;
@@ -145,6 +146,7 @@ void git_request_refs(const wchar_t *root, int generation);
 void status_free(StatusResult *r);
 void refs_free(RefList *r);
 void diff_free(DiffResult *r);
+const DiffLine *diff_line(const DiffResult *d, int line, int new_side);
 void diff_line_numbers(const DiffResult *d, int row, unsigned *old_no, unsigned *new_no);
 void diff_advance_numbers(const DiffLine *line, unsigned *old_no, unsigned *new_no);
 

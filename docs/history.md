@@ -1,5 +1,15 @@
 # History
 
+## 2026-12-16: ignore whitespace, stage 2 (plan: `docs/plans/ignore-whitespace.md`)
+
+Existing features affected:
+- **Side by side:** while "Ignore whitespace" is ticked, unchanged lines on the left show the old file's text, with its
+  own indentation. Unified view shows the new file's text for them.
+- **Selection and copy:** on the left side they take the old text.
+- **Find:** searches the new text of unchanged lines, and highlights the matches on both sides.
+- **Diff time and memory:** `git diff` runs a second time, without `-w`, and its output is kept with the diff. Skipped
+  when the file only has added or only removed lines.
+
 ## 2026-12-16: ignore whitespace, stage 1 (plan: `docs/plans/ignore-whitespace.md`)
 
 Existing features affected:

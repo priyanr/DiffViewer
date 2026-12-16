@@ -795,6 +795,49 @@ static void compute_word_spans(Arena *arena, DiffResult *r)
     }
 }
 
+// With -w git prints unchanged lines from the new file only. `plain` is the same diff without -w: its
+// unchanged and removed lines are the whole old file, in order.
+static void read_old_lines(Arena *arena, DiffResult *r, const char *plain, size_t len)
+{
+    DiffLine *old_lines = arena_push(arena, (size_t)r->line_count * sizeof(DiffLine));
+    CopyMemory(old_lines, r->lines, (size_t)r->line_count * sizeof(DiffLine));
+    unsigned max_len = r->max_line_len;
+    int row = 0, in_hunk = 0;
+    const char *p = plain, *end = plain + len;
+    while (p < end) {
+        const char *line = p;
+        while (p < end && *p != '\n')
+            p++;
+        size_t line_len = (size_t)(p - line);
+        p++;
+        if (line_len > 0 && line[line_len - 1] == '\r')
+            line_len--;
+        if (!in_hunk) {
+            in_hunk = starts_with(line, "@@ -");
+            continue;
+        }
+        if (line_len == 0 || line[0] == '+' || line[0] == '\\')
+            continue;
+        while (row < r->line_count && r->lines[row].kind == LINE_ADDED)
+            row++;
+        // The repo changed between the two runs (the folder watcher reloads the diff), or the file is so
+        // long that git split it into hunks: keep the new file's text.
+        if (row == r->line_count || r->lines[row].kind == LINE_GAP || line[0] == '@')
+            return;
+        old_lines[row].offset = (unsigned)(line + 1 - r->text);
+        old_lines[row].length = (unsigned)(line_len - 1);
+        if (line_len - 1 > max_len)
+            max_len = (unsigned)(line_len - 1);
+        row++;
+    }
+    while (row < r->line_count && r->lines[row].kind == LINE_ADDED)
+        row++;
+    if (row < r->line_count)
+        return;
+    r->old_lines = old_lines;
+    r->max_line_len = max_len;
+}
+
 static void compute_syntax_states(Arena *arena, DiffResult *r)
 {
     // The old and new files are scanned separately: a removed line can open a comment that only
@@ -810,6 +853,12 @@ static void compute_syntax_states(Arena *arena, DiffResult *r)
         int len = (int)line->length;
         switch (line->kind) {
         case LINE_CONTEXT:
+            if (r->old_lines) {
+                const DiffLine *old = &r->old_lines[i];
+                old_state = syntax_scan_line(lang, r->text + old->offset, (int)old->length, old_state, NULL, 0, NULL);
+                new_state = syntax_scan_line(lang, s, len, new_state, NULL, 0, NULL);
+                break;
+            }
             old_state = syntax_scan_line(lang, s, len, old_state, NULL, 0, NULL);
             new_state = r->states[i * 2] == r->states[i * 2 + 1]
                             ? old_state
@@ -961,6 +1010,13 @@ static DiffResult *load_diff(const DiffRequest *req)
     }
     r->max_line_no = old_no > new_no ? old_no : new_no;
     build_side_rows(&arena, r);
+    // A file with only added or only removed lines has one side, so there is no other text to fetch.
+    if (req->ignore_space && r->added < r->line_count && r->removed < r->line_count) {
+        args[5] = args[6] = L' ';  // blanks the "-w" of "diff -w "
+        if (git_run(&arena, req->root, args, 1, &out, &len, r->error, 512) != 0)
+            goto done;
+        read_old_lines(&arena, r, out, len);
+    }
     compute_word_spans(&arena, r);
     if (r->language != LANG_PLAIN)
         compute_syntax_states(&arena, r);
@@ -969,6 +1025,12 @@ done:
     r->arena = arena;
     r->elapsed_ms = GetTickCount() - started;
     return r;
+}
+
+// The text of a line as one side shows it. They differ only for unchanged lines of a diff made with -w.
+const DiffLine *diff_line(const DiffResult *d, int line, int new_side)
+{
+    return !new_side && d->old_lines ? &d->old_lines[line] : &d->lines[line];
 }
 
 void diff_advance_numbers(const DiffLine *line, unsigned *old_no, unsigned *new_no)

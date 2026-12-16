@@ -57,7 +57,7 @@ whitespace changes again.
   code; check a staged file, a renamed file and a ref compare.
 - New files/structs: none.
 - Files touched: `src/app.h`, `src/git.c`, `src/main.c`, `docs/history.md`.
-- [ ] done
+- [x] done
 
 ## Out of scope
 - Remembering the checkbox between runs.
