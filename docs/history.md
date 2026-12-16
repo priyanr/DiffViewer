@@ -1,5 +1,16 @@
 # History
 
+## 2026-12-16: ignore whitespace, stage 1 (plan: `docs/plans/ignore-whitespace.md`)
+
+Existing features affected:
+- **Diff (default changes):** whitespace-only differences (re-indented code) are no longer marked, also in Python and
+  YAML; the +/− counts and Prev/Next follow. Unticking "Ignore whitespace" in the status bar shows them again. The choice
+  lasts for the session.
+- **Side by side:** while it is ticked, unchanged lines on the left show the new file's indentation (until stage 2).
+- **Ignore line endings:** only has an effect while "Ignore whitespace" is unticked.
+- **Empty diff message:** "Only whitespace changed." while the new box is ticked.
+- **Status bar:** the left-hand text is clipped 170 px (96 DPI) earlier.
+
 ## 2026-11-27: file tree view, stage 2: collapse / expand (plan: `docs/plans/file-tree.md`)
 
 Existing features affected:

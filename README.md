@@ -13,6 +13,7 @@ runtime, no installer. Leave it open beside your editor or a coding agent and wa
 - Changed words inside a changed line are highlighted, not only the whole line.
 - Syntax highlighting, picked by file extension or from the status bar: C/C++, C#, CSS, Go, HTML, Java,
   JavaScript, JSON, Kotlin, PowerShell, Python, Rust, Shell, SQL, TypeScript, XML, YAML, Zig.
+- "Ignore whitespace" (on by default), so re-indented code is not marked as changed.
 - "Ignore line endings" (on by default), so a file re-saved with CRLF shows only its real edits.
 - Auto-refresh when files in the repo change, keeping the selection and scroll position.
 - Read-only: it never runs a git command that changes the repo, index or working tree.
@@ -68,7 +69,8 @@ git push origin v1.0.0
 | Unified / side by side | `U`, or the switch at the top right |
 | Next / previous change | `N` / `P` (or `F7` / `Shift+F7`), or the Prev / Next buttons; past the last change of a file it moves on to the next file's first change (and back) |
 | Change the highlighter | click the language at the right of the status bar (`Auto: Rust ▾`); a pick lasts for the open file |
-| Show line-ending changes | untick "Ignore line endings" in the status bar |
+| Show whitespace changes | untick "Ignore whitespace" in the status bar |
+| Show line-ending changes | untick "Ignore whitespace" and "Ignore line endings" in the status bar |
 | Resize the file list | drag the line between the list and the diff |
 | Move between boxes and panes | `Tab` / `Shift+Tab` |
 | Scroll the diff | wheel, `Shift`+wheel or tilt for sideways, arrows, PgUp/PgDn, Home/End |

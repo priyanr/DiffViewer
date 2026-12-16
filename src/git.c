@@ -14,7 +14,7 @@ typedef struct {
 typedef struct {
     wchar_t root[1024], path[1024], orig_path[1024];  // orig_path is empty unless renamed
     wchar_t base[256], target[256];
-    int mode, has_head, generation, language, language_auto, ignore_eol;
+    int mode, has_head, generation, language, language_auto, ignore_eol, ignore_space;
     char x, y, hashes[130];  // copied into the result, see DiffResult
 } DiffRequest;
 
@@ -853,13 +853,14 @@ static DiffResult *load_diff(const DiffRequest *req)
     r->language = req->language;
     r->language_auto = req->language_auto;
     r->ignore_eol = req->ignore_eol;
+    r->ignore_space = req->ignore_space;
     CopyMemory(r->hashes, req->hashes, sizeof r->hashes);
     if (req->mode == DIFF_UNSTAGED || req->mode == DIFF_UNTRACKED)
         file_stamp(req->root, req->path, worker_path, &r->file_time, &r->file_size);
 
     // Full context, so the whole file is shown with every line marked.
     args[0] = 0;
-    append_wide(args, 4096, req->ignore_eol ? L"diff --ignore-cr-at-eol " : L"diff ");
+    append_wide(args, 4096, req->ignore_space ? L"diff -w " : req->ignore_eol ? L"diff --ignore-cr-at-eol " : L"diff ");
     switch (req->mode) {
     case DIFF_UNTRACKED:
         append_wide(args, 4096, L"--no-index " DIFF_OPTIONS L" -- NUL");
@@ -1117,7 +1118,8 @@ int diff_is_current(const DiffResult *d, const StatusResult *status, const ListR
     return time == d->file_time && size == d->file_size;
 }
 
-void git_request_diff(const StatusResult *status, const ListRow *row, int generation, int language, int ignore_eol)
+void git_request_diff(const StatusResult *status, const ListRow *row, int generation, int language, int ignore_eol,
+                      int ignore_space)
 {
     const FileEntry *f = &status->files[row->file];
     int mode = diff_mode(f, row);
@@ -1138,6 +1140,7 @@ void git_request_diff(const StatusResult *status, const ListRow *row, int genera
     req->language = language == LANG_AUTO ? syntax_language_for_path(f->path) : language;
     req->language_auto = language == LANG_AUTO;
     req->ignore_eol = ignore_eol;
+    req->ignore_space = ignore_space;
     req->x = f->x;
     req->y = f->y;
     copy_hashes(req->hashes, f);

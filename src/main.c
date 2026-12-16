@@ -68,7 +68,7 @@ enum { CHANGE_CONTEXT = 3 };  // rows left above a change that Prev/Next moves t
 enum { EDIT_PATH, EDIT_BASE, EDIT_TARGET, EDIT_FIND, EDIT_COUNT };
 enum { FIND_COUNT_W = 90, FIND_CLOSE_W = 28 };  // find bar: match count text, close button
 enum { REFS_W = 440, REFS_ROWS = 14 };  // ref dropdown width and most rows shown at once
-enum { LANGUAGE_W = 150, EOL_W = 170 };  // status bar fields at the right end: highlighter, checkbox
+enum { LANGUAGE_W = 150, EOL_W = 170, SPACE_W = 170 };  // status bar fields at the right end: highlighter, checkboxes
 
 // Indexed by LANG_*. Fixed width, not pointers: see the keyword lists in syntax.c.
 static const wchar_t language_names[LANG_COUNT][12] = {
@@ -86,6 +86,7 @@ static struct {
     RECT find_bar, find_count, find_nav, find_close;  // strip above the diff; all empty while closed
     RECT language_field;   // status bar, right end: opens the highlighter menu
     RECT eol_field;        // status bar, left of language_field: the "Ignore line endings" checkbox
+    RECT space_field;      // status bar, left of eol_field: the "Ignore whitespace" checkbox
     RECT list_button;      // top bar, far left: hides / shows the file list
     RECT tree_toggle;      // top bar, right of list_button: [Flat | Tree]
     UINT dpi;
@@ -108,6 +109,7 @@ static struct {
     int keep_scroll_generation;  // a diff reloaded by auto-refresh keeps its scroll position
     int language_pick;     // LANG_AUTO, or the highlighter picked in the menu for the open file
     int ignore_eol;        // diffs ignore CR at the end of lines (git diff --ignore-cr-at-eol)
+    int ignore_space;      // diffs ignore all whitespace (git diff -w)
     int side_by_side;
     int side_split;         // side by side: the old half's share of the pane in per-mille; 0 or 1000 = one side only
     int side_dragging;      // the divider between the halves is being dragged
@@ -354,6 +356,8 @@ static void layout(void)
     app.language_field = (RECT){c.right - scale(LANGUAGE_W), c.bottom - status, c.right - pad, c.bottom};
     app.eol_field = (RECT){app.language_field.left - scale(EOL_W), c.bottom - status, app.language_field.left - pad,
                            c.bottom};
+    app.space_field = (RECT){app.eol_field.left - scale(SPACE_W), c.bottom - status, app.eol_field.left - pad,
+                             c.bottom};
 
     int pane_h = c.bottom - bar - status;
     pane_h = pane_h > 0 ? pane_h : 0;
@@ -784,7 +788,8 @@ static void diff_paint(HWND hwnd)
     else if (d && d->binary)
         message = L"Binary file: no text diff.";
     else if (d && d->line_count == 0)
-        message = d->ignore_eol ? L"Only line endings changed." : L"No content changes.";
+        message = d->ignore_space ? L"Only whitespace changed."
+                : d->ignore_eol ? L"Only line endings changed." : L"No content changes.";
     if (message) {
         RECT r = {scale(10), scale(8), c.right - scale(10), c.bottom};
         SelectObject(dc, app.ui_font);
@@ -1455,7 +1460,8 @@ static void list_select(int row, int dir, int files_only)
         app.language_pick = LANG_AUTO;  // a pick is for one file; -1 is a refresh of the same file
     app.diff_sel = app.status->shown[r];
     // Holding a key down queues many requests; the worker only runs the latest one.
-    git_request_diff(app.status, row_at(r), ++app.diff_generation, app.language_pick, app.ignore_eol);
+    git_request_diff(app.status, row_at(r), ++app.diff_generation, app.language_pick, app.ignore_eol,
+                     app.ignore_space);
 }
 
 static void list_paint(HWND hwnd)
@@ -2080,7 +2086,7 @@ static void reload_diff(void)
 {
     app.keep_scroll_generation = app.diff_generation + 1;
     git_request_diff(app.status, &view_rows(app.status)[app.diff_sel], ++app.diff_generation, app.language_pick,
-                     app.ignore_eol);
+                     app.ignore_eol, app.ignore_space);
 }
 
 // [Flat | Tree]: the open file stays selected in the other view, also when a folder was selected;
@@ -2142,6 +2148,20 @@ static void language_menu(void)
         return;
     app.language_pick = id - 1;
     reload_diff();
+}
+
+static void draw_checkbox(HDC dc, const RECT *field, int ticked, const wchar_t *text)
+{
+    int box = app.text_h * 3 / 4, top = (field->top + field->bottom - box) / 2;
+    RECT check = {field->left, top, field->left + box, top + box};
+    FrameRect(dc, &check, app.border_brush);
+    if (ticked) {  // a filled square, not a check glyph: that glyph maps in a fallback font
+        RECT mark = {check.left + scale(3), check.top + scale(3), check.right - scale(3), check.bottom - scale(3)};
+        fill(dc, &mark, app.theme->fg);
+    }
+    SetTextColor(dc, app.theme->fg);
+    RECT label = {check.right + scale(6), field->top, field->right, field->bottom};
+    DrawTextW(dc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 static void main_paint(HWND hwnd)
@@ -2218,18 +2238,9 @@ static void main_paint(HWND hwnd)
     wsprintfW(text + len, L"%s%lu.%lu MB", len ? L"   \x00b7   " : L"", kb / 1024, kb % 1024 * 10 / 1024);
     RECT text_clip = status;
     if (s && s->root[0]) {
-        text_clip.right = app.eol_field.left;
-        int box = app.text_h * 3 / 4;
-        RECT check = {app.eol_field.left, status.top + (status_h - box) / 2, app.eol_field.left + box,
-                      status.top + (status_h + box) / 2};
-        FrameRect(dc, &check, app.border_brush);
-        if (app.ignore_eol) {  // a filled square, not a check glyph: that glyph maps in a fallback font
-            RECT mark = {check.left + scale(3), check.top + scale(3), check.right - scale(3), check.bottom - scale(3)};
-            fill(dc, &mark, t->fg);
-        }
-        SetTextColor(dc, t->fg);
-        RECT label = {check.right + scale(6), status.top, app.eol_field.right, status.bottom};
-        DrawTextW(dc, L"Ignore line endings", -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        text_clip.right = app.space_field.left;
+        draw_checkbox(dc, &app.space_field, app.ignore_space, L"Ignore whitespace");
+        draw_checkbox(dc, &app.eol_field, app.ignore_eol, L"Ignore line endings");
     }
     if (language_field_shown()) {
         wchar_t field[32];
@@ -2445,6 +2456,12 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (language_field_shown())
                 reload_diff();
         }
+        if (PtInRect(&app.space_field, p) && app.status && app.status->root[0]) {
+            app.ignore_space = !app.ignore_space;
+            InvalidateRect(hwnd, &app.space_field, FALSE);
+            if (language_field_shown())
+                reload_diff();
+        }
         RECT split = split_rect();
         if (PtInRect(&split, p)) {
             app.drag_dx = p.x - split.left;
@@ -2576,6 +2593,7 @@ static int run(void)
     app.change_row = -1;
     app.list_w96 = LIST_W;
     app.ignore_eol = 1;
+    app.ignore_space = 1;
     app.drag_dx = -1;
     app.refs_edit = -1;
     HWND hwnd = CreateWindowExW(0, L"DiffViewer", L"DiffViewer", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,

@@ -100,6 +100,7 @@ typedef struct {
     int language;           // LANG_* the states were made for, never LANG_AUTO
     int language_auto;      // the language came from the file name, not a pick
     int ignore_eol;         // made with --ignore-cr-at-eol
+    int ignore_space;       // made with -w, which covers ignore_eol too
     unsigned max_line_no;
     unsigned max_line_len;  // bytes, for the horizontal scroll range
     int added, removed;
@@ -137,7 +138,8 @@ typedef struct {
 
 void git_start(HWND notify);
 void git_request_status(const wchar_t *folder, const wchar_t *base, const wchar_t *target);
-void git_request_diff(const StatusResult *status, const ListRow *row, int generation, int language, int ignore_eol);
+void git_request_diff(const StatusResult *status, const ListRow *row, int generation, int language, int ignore_eol,
+                      int ignore_space);
 int diff_is_current(const DiffResult *d, const StatusResult *status, const ListRow *row);
 void git_request_refs(const wchar_t *root, int generation);
 void status_free(StatusResult *r);
