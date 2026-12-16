@@ -640,10 +640,13 @@ static int is_word_byte(unsigned char c)
 }
 
 // Splits a line into tokens (a run of word bytes, a run of blanks, or one other byte) and returns
-// their count, with starts[count] = len; -1 when there are too many.
-static int split_tokens(const char *s, int len, unsigned short *starts)
+// their count, with starts[count] = len; -1 when there are too many. `skip_indent` leaves out the
+// leading blanks.
+static int split_tokens(const char *s, int len, unsigned short *starts, int skip_indent)
 {
     int n = 0, i = 0;
+    while (skip_indent && i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
     while (i < len) {
         if (n == WORD_TOKENS_MAX)
             return -1;
@@ -685,6 +688,8 @@ static int count_solid(const char *s, int from, int to)
 
 static void push_span(Arena *arena, DiffResult *r, const char *s, int line, int start, int end)
 {
+    if (r->ignore_space && count_solid(s, start, end) == 0)
+        return;
     // Joined to the previous span when only blanks lie between them: that reads as one change.
     if (r->word_span_count > 0) {
         WordSpan *last = &r->word_spans[r->word_span_count - 1];
@@ -708,7 +713,7 @@ static void mark_pair(Arena *arena, DiffResult *r, int old_line, int new_line, i
     int len_a = la->length < WORD_LINE_MAX ? (int)la->length : WORD_LINE_MAX;
     int len_b = lb->length < WORD_LINE_MAX ? (int)lb->length : WORD_LINE_MAX;
     unsigned short *ta = worker_tokens[0], *tb = worker_tokens[1];
-    int na = split_tokens(a, len_a, ta), nb = split_tokens(b, len_b, tb);
+    int na = split_tokens(a, len_a, ta, r->ignore_space), nb = split_tokens(b, len_b, tb, r->ignore_space);
     if (na < 0 || nb < 0)
         return;
 
@@ -1010,12 +1015,20 @@ static DiffResult *load_diff(const DiffRequest *req)
     }
     r->max_line_no = old_no > new_no ? old_no : new_no;
     build_side_rows(&arena, r);
-    // A file with only added or only removed lines has one side, so there is no other text to fetch.
-    if (req->ignore_space && r->added < r->line_count && r->removed < r->line_count) {
-        args[5] = args[6] = L' ';  // blanks the "-w" of "diff -w "
-        if (git_run(&arena, req->root, args, 1, &out, &len, r->error, 512) != 0)
+    // Diffed again without the ignore option: for the old text of unchanged lines (a file with only added
+    // or only removed lines has none), or, when no lines are left, to see whether the option hid them.
+    int empty = r->line_count == 0 && !r->binary && (req->ignore_space || req->ignore_eol);
+    if (empty || (req->ignore_space && r->added < r->line_count && r->removed < r->line_count)) {
+        for (wchar_t *option = args + 5; *option != L' '; option++)  // after "diff "
+            *option = L' ';
+        if (git_run(&arena, req->root, args, req->mode == DIFF_UNTRACKED ? 3 : 1, &out, &len, r->error, 512) != 0)
             goto done;
-        read_old_lines(&arena, r, out, len);
+        if (empty) {
+            for (size_t i = 1; i < len && !r->only_ignored; i++)
+                r->only_ignored = out[i - 1] == '\n' && starts_with(out + i, "@@ -");
+        } else {
+            read_old_lines(&arena, r, out, len);
+        }
     }
     compute_word_spans(&arena, r);
     if (r->language != LANG_PLAIN)
@@ -1025,12 +1038,6 @@ done:
     r->arena = arena;
     r->elapsed_ms = GetTickCount() - started;
     return r;
-}
-
-// The text of a line as one side shows it. They differ only for unchanged lines of a diff made with -w.
-const DiffLine *diff_line(const DiffResult *d, int line, int new_side)
-{
-    return !new_side && d->old_lines ? &d->old_lines[line] : &d->lines[line];
 }
 
 void diff_advance_numbers(const DiffLine *line, unsigned *old_no, unsigned *new_no)

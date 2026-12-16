@@ -28,7 +28,8 @@ Follows **Project layout** in `.claude/rules/coding-guideline.md`: everything in
 - `git.exe` from PATH, run on the worker thread with redirected pipes. Commands used: `git rev-parse --show-toplevel`,
   `git status --porcelain=v2 -z --branch`, `git diff --name-status -z <base> [<target>]`, and `git diff` (unstaged),
   `git diff --cached HEAD` (staged), `git diff --no-index NUL <file>` (untracked), `git diff <base> [<target>]`,
-  with `-w` or `--ignore-cr-at-eol` as ticked in the status bar.
+  with `-w` or `--ignore-cr-at-eol` as ticked in the status bar, then once more without it when the old file's text
+  is needed or nothing was left to show.
 - The same worker thread watches the repo folder (`ReadDirectoryChangesW`, overlapped) for auto-refresh.
 - The repo is read-only to this app: it never runs a git command that changes the repo, index or working tree.
 

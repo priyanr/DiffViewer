@@ -602,6 +602,12 @@ static void fill_bytes(HDC dc, const char *s, int len, int n, int from_byte, int
 
 static int find_in_line(const DiffResult *d, int line, int new_side, int from, int dir);
 
+// The text of a line as one side shows it. They differ only for unchanged lines of a diff made with -w.
+static const DiffLine *diff_line(const DiffResult *d, int line, int new_side)
+{
+    return !new_side && d->old_lines ? &d->old_lines[line] : &d->lines[line];
+}
+
 // Draws one diff line's text at x (scrolled), clipped to `clip`, highlighted unless it is plain text.
 static void draw_code(HDC dc, const DiffResult *d, int index, int new_side, int x, int y, const RECT *clip)
 {
@@ -794,8 +800,8 @@ static void diff_paint(HWND hwnd)
     else if (d && d->binary)
         message = L"Binary file: no text diff.";
     else if (d && d->line_count == 0)
-        message = d->ignore_space ? L"Only whitespace changed."
-                : d->ignore_eol ? L"Only line endings changed." : L"No content changes.";
+        message = !d->only_ignored ? L"No content changes."
+                : d->ignore_space ? L"Only whitespace changed." : L"Only line endings changed.";
     if (message) {
         RECT r = {scale(10), scale(8), c.right - scale(10), c.bottom};
         SelectObject(dc, app.ui_font);
@@ -2096,10 +2102,15 @@ static void paint_pair(HDC dc, const RECT *box, const wchar_t *left, const wchar
     FrameRect(dc, box, app.border_brush);
 }
 
-// Requests the open file's diff again (after a setting changed), keeping the scroll position.
+// Requests the open file's diff again (after a setting changed), keeping the scroll position. When its
+// first diff is still loading, the pane shows another file: the new request then scrolls like that one.
 static void reload_diff(void)
 {
-    app.keep_scroll_generation = app.diff_generation + 1;
+    int loaded = app.diff && app.diff->generation == app.diff_generation;
+    if (loaded || app.keep_scroll_generation == app.diff_generation)
+        app.keep_scroll_generation = app.diff_generation + 1;
+    else if (app.change_generation == app.diff_generation)
+        app.change_generation = app.diff_generation + 1;
     git_request_diff(app.status, &view_rows(app.status)[app.diff_sel], ++app.diff_generation, app.language_pick,
                      app.ignore_eol, app.ignore_space);
 }
@@ -2366,12 +2377,39 @@ static void on_status(StatusResult *r)
     list_select(sel, 1, !sel_found);
 }
 
+// The line of `to` that shows the line at `row` of `from`, the same file diffed with other ignore
+// options; -1 when there is none.
+static int find_same_line(const DiffResult *from, int row, const DiffResult *to)
+{
+    if (to->line_count == 0)
+        return -1;
+    int line = row;
+    if (app.side_by_side)
+        line = from->side[row].right >= 0 ? from->side[row].right : from->side[row].left;
+    int removed = from->lines[line].kind == LINE_REMOVED;
+    unsigned from_old, from_new, old_no, new_no;
+    diff_line_numbers(from, line, &from_old, &from_new);
+    diff_line_numbers(to, 0, &old_no, &new_no);
+    for (int i = 0; i < to->line_count; i++) {
+        int kind = to->lines[i].kind;
+        if (removed ? kind != LINE_ADDED && old_no >= from_old : kind != LINE_REMOVED && new_no >= from_new)
+            return i;
+        diff_advance_numbers(&to->lines[i], &old_no, &new_no);
+    }
+    return -1;
+}
+
 static void on_diff(DiffResult *r)
 {
     if (r->generation != app.diff_generation) {
         diff_free(r);  // the selection moved on while this was loading
         return;
     }
+    // The ignore options change which rows there are, so the top line is found again by its number.
+    int top_line = -1;
+    if (r->generation == app.keep_scroll_generation && app.diff && app.diff_top > 0 &&
+        (r->ignore_space != app.diff->ignore_space || r->ignore_eol != app.diff->ignore_eol))
+        top_line = find_same_line(app.diff, app.diff_top, r);
     if (app.diff)
         diff_free(app.diff);
     app.diff = r;
@@ -2386,7 +2424,7 @@ static void on_diff(DiffResult *r)
         else
             diff_scroll_to(0, 0);
     } else if (r->generation == app.keep_scroll_generation)
-        diff_scroll_to(app.diff_top, app.diff_left);
+        diff_scroll_to(top_line >= 0 ? row_of_line(top_line) : app.diff_top, app.diff_left);
     else {
         diff_scroll_to(0, 0);
         int first = find_change(-1, 1);
@@ -2468,13 +2506,13 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (PtInRect(&app.eol_field, p) && app.status && app.status->root[0]) {
             app.ignore_eol = !app.ignore_eol;
             InvalidateRect(hwnd, &app.eol_field, FALSE);
-            if (language_field_shown())
+            if (app.diff_sel >= 0 && !app.ignore_space)  // -w ignores them either way
                 reload_diff();
         }
         if (PtInRect(&app.space_field, p) && app.status && app.status->root[0]) {
             app.ignore_space = !app.ignore_space;
             InvalidateRect(hwnd, &app.space_field, FALSE);
-            if (language_field_shown())
+            if (app.diff_sel >= 0)
                 reload_diff();
         }
         RECT split = split_rect();

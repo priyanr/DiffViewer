@@ -14,8 +14,6 @@ In order of payoff:
 3. **Search in the diff, and select/copy text.**
 4. **Notes for the agent.** Click a line, type a note, and copy all notes as `file:line — note` to paste back into
    Claude Code.
-5. **Ignore all whitespace.** The `git diff -w` counterpart of the "Ignore line endings" checkbox, for
-   reformatting noise.
 
 ## Gaps in what exists
 - **Dark popup menu.** The highlighter menu stays light in dark mode. It needs the uxtheme dark-mode call.

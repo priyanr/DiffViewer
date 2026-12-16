@@ -1,5 +1,16 @@
 # History
 
+## 2026-12-16: ignore whitespace, review fixes (plan: `docs/plans/ignore-whitespace.md`)
+
+Existing features affected:
+- **Empty diff message:** a pure rename, a mode change and an empty new file say "No content changes." instead of "Only
+  whitespace changed." or "Only line endings changed.". Such an empty diff runs `git diff` a second time.
+- **Ignore checkboxes:** a click while a diff is loading, or after a diff error, now reloads the diff. Clicking "Ignore
+  line endings" while "Ignore whitespace" is ticked no longer reloads it.
+- **Scroll position:** toggling either box keeps the same line at the top, not the same row number.
+- **Changed words:** while "Ignore whitespace" is ticked, indentation and other whitespace is not marked as changed.
+- **Syntax picker:** a pick while another file is loading no longer opens that file at the previous file's scroll position.
+
 ## 2026-12-16: ignore whitespace, stage 2 (plan: `docs/plans/ignore-whitespace.md`)
 
 Existing features affected:
