@@ -68,7 +68,7 @@ enum { CHANGE_CONTEXT = 3 };  // rows left above a change that Prev/Next moves t
 enum { EDIT_PATH, EDIT_BASE, EDIT_TARGET, EDIT_FIND, EDIT_COUNT };
 enum { FIND_COUNT_W = 90, FIND_CLOSE_W = 28 };  // find bar: match count text, close button
 enum { REFS_W = 440, REFS_ROWS = 14 };  // ref dropdown width and most rows shown at once
-enum { LANGUAGE_W = 150, EOL_W = 170 };  // status bar fields at the right end: highlighter, checkbox
+enum { LANGUAGE_W = 150, EOL_W = 170, SPACE_W = 170 };  // status bar fields at the right end: highlighter, checkboxes
 
 // Indexed by LANG_*. Fixed width, not pointers: see the keyword lists in syntax.c.
 static const wchar_t language_names[LANG_COUNT][12] = {
@@ -86,6 +86,7 @@ static struct {
     RECT find_bar, find_count, find_nav, find_close;  // strip above the diff; all empty while closed
     RECT language_field;   // status bar, right end: opens the highlighter menu
     RECT eol_field;        // status bar, left of language_field: the "Ignore line endings" checkbox
+    RECT space_field;      // status bar, left of eol_field: the "Ignore whitespace" checkbox
     RECT list_button;      // top bar, far left: hides / shows the file list
     RECT tree_toggle;      // top bar, right of list_button: [Flat | Tree]
     UINT dpi;
@@ -108,6 +109,7 @@ static struct {
     int keep_scroll_generation;  // a diff reloaded by auto-refresh keeps its scroll position
     int language_pick;     // LANG_AUTO, or the highlighter picked in the menu for the open file
     int ignore_eol;        // diffs ignore CR at the end of lines (git diff --ignore-cr-at-eol)
+    int ignore_space;      // diffs ignore all whitespace (git diff -w)
     int side_by_side;
     int side_split;         // side by side: the old half's share of the pane in per-mille; 0 or 1000 = one side only
     int side_dragging;      // the divider between the halves is being dragged
@@ -354,6 +356,8 @@ static void layout(void)
     app.language_field = (RECT){c.right - scale(LANGUAGE_W), c.bottom - status, c.right - pad, c.bottom};
     app.eol_field = (RECT){app.language_field.left - scale(EOL_W), c.bottom - status, app.language_field.left - pad,
                            c.bottom};
+    app.space_field = (RECT){app.eol_field.left - scale(SPACE_W), c.bottom - status, app.eol_field.left - pad,
+                             c.bottom};
 
     int pane_h = c.bottom - bar - status;
     pane_h = pane_h > 0 ? pane_h : 0;
@@ -596,12 +600,18 @@ static void fill_bytes(HDC dc, const char *s, int len, int n, int from_byte, int
     fill(dc, &mark, color);
 }
 
-static int find_in_line(const DiffResult *d, int line, int from, int dir);
+static int find_in_line(const DiffResult *d, int line, int new_side, int from, int dir);
+
+// The text of a line as one side shows it. They differ only for unchanged lines of a diff made with -w.
+static const DiffLine *diff_line(const DiffResult *d, int line, int new_side)
+{
+    return !new_side && d->old_lines ? &d->old_lines[line] : &d->lines[line];
+}
 
 // Draws one diff line's text at x (scrolled), clipped to `clip`, highlighted unless it is plain text.
 static void draw_code(HDC dc, const DiffResult *d, int index, int new_side, int x, int y, const RECT *clip)
 {
-    const DiffLine *line = &d->lines[index];
+    const DiffLine *line = diff_line(d, index, new_side);
     const char *s = d->text + line->offset;
     int len = (int)line->length < 8192 ? (int)line->length : 8192;
     int n = utf8_to_wide(s, len, line_text, 8192);
@@ -626,9 +636,15 @@ static void draw_code(HDC dc, const DiffResult *d, int index, int new_side, int 
     for (; lo < d->word_span_count && d->word_spans[lo].line == index; lo++)
         fill_bytes(dc, s, len, n, d->word_spans[lo].start, d->word_spans[lo].end, x, clip, tab_w, word_bg);
     if (app.find_open && app.find_len) {
-        for (int m = find_in_line(d, index, 0, 1); m >= 0; m = find_in_line(d, index, m + 1, 1))
+        // find_off is an offset in the new text, so the old text's matches are counted along with the new ones.
+        int new_m = find_in_line(d, index, 1, 0, 1);
+        for (int m = find_in_line(d, index, new_side, 0, 1); m >= 0; m = find_in_line(d, index, new_side, m + 1, 1)) {
+            int current = index == app.find_line && new_m == app.find_off;
             fill_bytes(dc, s, len, n, m, m + app.find_len, x, clip, tab_w,
-                       index == app.find_line && m == app.find_off ? app.theme->find_current_bg : app.theme->find_bg);
+                       current ? app.theme->find_current_bg : app.theme->find_bg);
+            if (new_m >= 0)
+                new_m = find_in_line(d, index, 1, new_m + 1, 1);
+        }
     }
     int first_line, first_off, last_line, last_off;
     if (sel_range(&first_line, &first_off, &last_line, &last_off) && index >= first_line && index <= last_line &&
@@ -784,7 +800,8 @@ static void diff_paint(HWND hwnd)
     else if (d && d->binary)
         message = L"Binary file: no text diff.";
     else if (d && d->line_count == 0)
-        message = d->ignore_eol ? L"Only line endings changed." : L"No content changes.";
+        message = !d->only_ignored ? L"No content changes."
+                : d->ignore_space ? L"Only whitespace changed." : L"Only line endings changed.";
     if (message) {
         RECT r = {scale(10), scale(8), c.right - scale(10), c.bottom};
         SelectObject(dc, app.ui_font);
@@ -802,9 +819,15 @@ static void sel_clear(void)
     app.sel_caret_off = app.sel_anchor_off;
 }
 
-static int line_bytes(const DiffResult *d, int line)
+static int line_bytes(const DiffLine *line)
 {
-    return d->lines[line].kind == LINE_GAP ? 0 : (int)d->lines[line].length;
+    return line->kind == LINE_GAP ? 0 : (int)line->length;
+}
+
+// A line's text on the side the selection is on.
+static const DiffLine *sel_line(const DiffResult *d, int line)
+{
+    return diff_line(d, line, !app.side_by_side || app.sel_side);
 }
 
 // Whether the selection takes the text of this line: side by side it only covers the side it started on.
@@ -845,8 +868,9 @@ static int diff_hit(int x, int y, int *line, int *off)
         *line = row;
         text_x = unified_gutter(&old_right, &new_right, &marker_x);
     }
-    const char *s = d->text + d->lines[*line].offset;
-    int len = line_bytes(d, *line) < 8192 ? line_bytes(d, *line) : 8192;
+    const DiffLine *text = sel_line(d, *line);
+    const char *s = d->text + text->offset;
+    int len = line_bytes(text) < 8192 ? line_bytes(text) : 8192;
     int n = utf8_to_wide(s, len, line_text, 8192);
     int tab_w = 4 * app.char_w, tx = x - (text_x - app.diff_left);
 
@@ -894,8 +918,9 @@ static int word_class(unsigned char c)
 static void select_word(int line, int off)
 {
     const DiffResult *d = app.diff;
-    const char *s = d->text + d->lines[line].offset;
-    int len = line_bytes(d, line) < 8192 ? line_bytes(d, line) : 8192;
+    const DiffLine *text = sel_line(d, line);
+    const char *s = d->text + text->offset;
+    int len = line_bytes(text) < 8192 ? line_bytes(text) : 8192;
     if (len == 0)
         return;
     int a = off < len ? off : len - 1, b = a + 1, cls = word_class((unsigned char)s[a]);
@@ -916,7 +941,7 @@ static void select_all(void)
         return;
     app.sel_anchor_line = app.sel_anchor_off = 0;
     app.sel_caret_line = app.diff->line_count - 1;
-    app.sel_caret_off = line_bytes(app.diff, app.sel_caret_line);
+    app.sel_caret_off = line_bytes(sel_line(app.diff, app.sel_caret_line));
     InvalidateRect(app.diff_wnd, NULL, FALSE);
 }
 
@@ -928,7 +953,7 @@ static void copy_selection(void)
     const DiffResult *d = app.diff;
     int cap = 1;  // wide chars never outnumber the bytes; 2 more per line for the line break
     for (int i = first_line; i <= last_line; i++)
-        cap += line_bytes(d, i) + 2;
+        cap += line_bytes(sel_line(d, i)) + 2;
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)cap * sizeof(wchar_t));
     if (!mem)
         fatal(L"Allocating the clipboard text");
@@ -937,8 +962,8 @@ static void copy_selection(void)
     for (int i = first_line; i <= last_line; i++) {
         if (!sel_takes_line(d, i))
             continue;
-        const char *s = d->text + d->lines[i].offset;
-        int len = line_bytes(d, i);
+        const char *s = d->text + sel_line(d, i)->offset;
+        int len = line_bytes(sel_line(d, i));
         int from = i == first_line ? first_off : 0, to = i == last_line && last_off < len ? last_off : len;
         if (to == len && to > from && s[to - 1] == '\r')
             to--;  // CRLF files: the line break is added below
@@ -963,10 +988,11 @@ static void copy_selection(void)
 // ---- find ------------------------------------------------------------------------------------
 
 // Match start in `line` at or after byte `from` (dir +1), or before it (dir -1); -1 when there is none.
-static int find_in_line(const DiffResult *d, int line, int from, int dir)
+static int find_in_line(const DiffResult *d, int line, int new_side, int from, int dir)
 {
-    const char *s = d->text + d->lines[line].offset;
-    int len = line_bytes(d, line) < 8192 ? line_bytes(d, line) : 8192;
+    const DiffLine *text = diff_line(d, line, new_side);
+    const char *s = d->text + text->offset;
+    int len = line_bytes(text) < 8192 ? line_bytes(text) : 8192;
     int i = dir > 0 ? from : (from - 1 < len - app.find_len ? from - 1 : len - app.find_len);
     for (; i >= 0 && i + app.find_len <= len; i += dir) {
         int k = 0;
@@ -991,7 +1017,7 @@ static void find_recount(void)
     if (!d || d->error[0] || !app.find_len)
         return;
     for (int line = 0; line < d->line_count; line++) {
-        for (int m = find_in_line(d, line, 0, 1); m >= 0; m = find_in_line(d, line, m + 1, 1)) {
+        for (int m = find_in_line(d, line, 1, 0, 1); m >= 0; m = find_in_line(d, line, 1, m + 1, 1)) {
             app.find_total++;
             if (line == app.find_line && m == app.find_off)
                 app.find_index = app.find_total;
@@ -1032,7 +1058,7 @@ static int find_step(int dir)
     // k = n visits the starting line again, for its matches on the far side of the current one.
     for (int k = 0; k <= n; k++) {
         int i = ((line + dir * k) % n + n) % n;
-        int m = find_in_line(d, i, k == 0 ? off : dir > 0 ? 0 : 0x7FFFFFFF, dir);
+        int m = find_in_line(d, i, 1, k == 0 ? off : dir > 0 ? 0 : 0x7FFFFFFF, dir);
         if (m < 0)
             continue;
         app.find_line = i;
@@ -1075,7 +1101,7 @@ static void find_show(void)
     if (sel_range(&first_line, &first_off, &last_line, &last_off) && first_line == last_line) {
         wchar_t seed[256];
         int bytes = last_off - first_off < 255 ? last_off - first_off : 255;
-        int n = utf8_to_wide(app.diff->text + app.diff->lines[first_line].offset + first_off, bytes, seed, 255);
+        int n = utf8_to_wide(app.diff->text + sel_line(app.diff, first_line)->offset + first_off, bytes, seed, 255);
         seed[n] = 0;
         SetWindowTextW(app.edits[EDIT_FIND], seed);  // EN_CHANGE runs the search
     }
@@ -1455,7 +1481,8 @@ static void list_select(int row, int dir, int files_only)
         app.language_pick = LANG_AUTO;  // a pick is for one file; -1 is a refresh of the same file
     app.diff_sel = app.status->shown[r];
     // Holding a key down queues many requests; the worker only runs the latest one.
-    git_request_diff(app.status, row_at(r), ++app.diff_generation, app.language_pick, app.ignore_eol);
+    git_request_diff(app.status, row_at(r), ++app.diff_generation, app.language_pick, app.ignore_eol,
+                     app.ignore_space);
 }
 
 static void list_paint(HWND hwnd)
@@ -2075,12 +2102,17 @@ static void paint_pair(HDC dc, const RECT *box, const wchar_t *left, const wchar
     FrameRect(dc, box, app.border_brush);
 }
 
-// Requests the open file's diff again (after a setting changed), keeping the scroll position.
+// Requests the open file's diff again (after a setting changed), keeping the scroll position. When its
+// first diff is still loading, the pane shows another file: the new request then scrolls like that one.
 static void reload_diff(void)
 {
-    app.keep_scroll_generation = app.diff_generation + 1;
+    int loaded = app.diff && app.diff->generation == app.diff_generation;
+    if (loaded || app.keep_scroll_generation == app.diff_generation)
+        app.keep_scroll_generation = app.diff_generation + 1;
+    else if (app.change_generation == app.diff_generation)
+        app.change_generation = app.diff_generation + 1;
     git_request_diff(app.status, &view_rows(app.status)[app.diff_sel], ++app.diff_generation, app.language_pick,
-                     app.ignore_eol);
+                     app.ignore_eol, app.ignore_space);
 }
 
 // [Flat | Tree]: the open file stays selected in the other view, also when a folder was selected;
@@ -2142,6 +2174,20 @@ static void language_menu(void)
         return;
     app.language_pick = id - 1;
     reload_diff();
+}
+
+static void draw_checkbox(HDC dc, const RECT *field, int ticked, const wchar_t *text)
+{
+    int box = app.text_h * 3 / 4, top = (field->top + field->bottom - box) / 2;
+    RECT check = {field->left, top, field->left + box, top + box};
+    FrameRect(dc, &check, app.border_brush);
+    if (ticked) {  // a filled square, not a check glyph: that glyph maps in a fallback font
+        RECT mark = {check.left + scale(3), check.top + scale(3), check.right - scale(3), check.bottom - scale(3)};
+        fill(dc, &mark, app.theme->fg);
+    }
+    SetTextColor(dc, app.theme->fg);
+    RECT label = {check.right + scale(6), field->top, field->right, field->bottom};
+    DrawTextW(dc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 static void main_paint(HWND hwnd)
@@ -2218,18 +2264,9 @@ static void main_paint(HWND hwnd)
     wsprintfW(text + len, L"%s%lu.%lu MB", len ? L"   \x00b7   " : L"", kb / 1024, kb % 1024 * 10 / 1024);
     RECT text_clip = status;
     if (s && s->root[0]) {
-        text_clip.right = app.eol_field.left;
-        int box = app.text_h * 3 / 4;
-        RECT check = {app.eol_field.left, status.top + (status_h - box) / 2, app.eol_field.left + box,
-                      status.top + (status_h + box) / 2};
-        FrameRect(dc, &check, app.border_brush);
-        if (app.ignore_eol) {  // a filled square, not a check glyph: that glyph maps in a fallback font
-            RECT mark = {check.left + scale(3), check.top + scale(3), check.right - scale(3), check.bottom - scale(3)};
-            fill(dc, &mark, t->fg);
-        }
-        SetTextColor(dc, t->fg);
-        RECT label = {check.right + scale(6), status.top, app.eol_field.right, status.bottom};
-        DrawTextW(dc, L"Ignore line endings", -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        text_clip.right = app.space_field.left;
+        draw_checkbox(dc, &app.space_field, app.ignore_space, L"Ignore whitespace");
+        draw_checkbox(dc, &app.eol_field, app.ignore_eol, L"Ignore line endings");
     }
     if (language_field_shown()) {
         wchar_t field[32];
@@ -2340,12 +2377,39 @@ static void on_status(StatusResult *r)
     list_select(sel, 1, !sel_found);
 }
 
+// The line of `to` that shows the line at `row` of `from`, the same file diffed with other ignore
+// options; -1 when there is none.
+static int find_same_line(const DiffResult *from, int row, const DiffResult *to)
+{
+    if (to->line_count == 0)
+        return -1;
+    int line = row;
+    if (app.side_by_side)
+        line = from->side[row].right >= 0 ? from->side[row].right : from->side[row].left;
+    int removed = from->lines[line].kind == LINE_REMOVED;
+    unsigned from_old, from_new, old_no, new_no;
+    diff_line_numbers(from, line, &from_old, &from_new);
+    diff_line_numbers(to, 0, &old_no, &new_no);
+    for (int i = 0; i < to->line_count; i++) {
+        int kind = to->lines[i].kind;
+        if (removed ? kind != LINE_ADDED && old_no >= from_old : kind != LINE_REMOVED && new_no >= from_new)
+            return i;
+        diff_advance_numbers(&to->lines[i], &old_no, &new_no);
+    }
+    return -1;
+}
+
 static void on_diff(DiffResult *r)
 {
     if (r->generation != app.diff_generation) {
         diff_free(r);  // the selection moved on while this was loading
         return;
     }
+    // The ignore options change which rows there are, so the top line is found again by its number.
+    int top_line = -1;
+    if (r->generation == app.keep_scroll_generation && app.diff && app.diff_top > 0 &&
+        (r->ignore_space != app.diff->ignore_space || r->ignore_eol != app.diff->ignore_eol))
+        top_line = find_same_line(app.diff, app.diff_top, r);
     if (app.diff)
         diff_free(app.diff);
     app.diff = r;
@@ -2360,7 +2424,7 @@ static void on_diff(DiffResult *r)
         else
             diff_scroll_to(0, 0);
     } else if (r->generation == app.keep_scroll_generation)
-        diff_scroll_to(app.diff_top, app.diff_left);
+        diff_scroll_to(top_line >= 0 ? row_of_line(top_line) : app.diff_top, app.diff_left);
     else {
         diff_scroll_to(0, 0);
         int first = find_change(-1, 1);
@@ -2442,7 +2506,13 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (PtInRect(&app.eol_field, p) && app.status && app.status->root[0]) {
             app.ignore_eol = !app.ignore_eol;
             InvalidateRect(hwnd, &app.eol_field, FALSE);
-            if (language_field_shown())
+            if (app.diff_sel >= 0 && !app.ignore_space)  // -w ignores them either way
+                reload_diff();
+        }
+        if (PtInRect(&app.space_field, p) && app.status && app.status->root[0]) {
+            app.ignore_space = !app.ignore_space;
+            InvalidateRect(hwnd, &app.space_field, FALSE);
+            if (app.diff_sel >= 0)
                 reload_diff();
         }
         RECT split = split_rect();
@@ -2576,6 +2646,7 @@ static int run(void)
     app.change_row = -1;
     app.list_w96 = LIST_W;
     app.ignore_eol = 1;
+    app.ignore_space = 1;
     app.drag_dx = -1;
     app.refs_edit = -1;
     HWND hwnd = CreateWindowExW(0, L"DiffViewer", L"DiffViewer", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,

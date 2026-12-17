@@ -14,7 +14,7 @@ typedef struct {
 typedef struct {
     wchar_t root[1024], path[1024], orig_path[1024];  // orig_path is empty unless renamed
     wchar_t base[256], target[256];
-    int mode, has_head, generation, language, language_auto, ignore_eol;
+    int mode, has_head, generation, language, language_auto, ignore_eol, ignore_space;
     char x, y, hashes[130];  // copied into the result, see DiffResult
 } DiffRequest;
 
@@ -640,10 +640,13 @@ static int is_word_byte(unsigned char c)
 }
 
 // Splits a line into tokens (a run of word bytes, a run of blanks, or one other byte) and returns
-// their count, with starts[count] = len; -1 when there are too many.
-static int split_tokens(const char *s, int len, unsigned short *starts)
+// their count, with starts[count] = len; -1 when there are too many. `skip_indent` leaves out the
+// leading blanks.
+static int split_tokens(const char *s, int len, unsigned short *starts, int skip_indent)
 {
     int n = 0, i = 0;
+    while (skip_indent && i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
     while (i < len) {
         if (n == WORD_TOKENS_MAX)
             return -1;
@@ -685,6 +688,8 @@ static int count_solid(const char *s, int from, int to)
 
 static void push_span(Arena *arena, DiffResult *r, const char *s, int line, int start, int end)
 {
+    if (r->ignore_space && count_solid(s, start, end) == 0)
+        return;
     // Joined to the previous span when only blanks lie between them: that reads as one change.
     if (r->word_span_count > 0) {
         WordSpan *last = &r->word_spans[r->word_span_count - 1];
@@ -708,7 +713,7 @@ static void mark_pair(Arena *arena, DiffResult *r, int old_line, int new_line, i
     int len_a = la->length < WORD_LINE_MAX ? (int)la->length : WORD_LINE_MAX;
     int len_b = lb->length < WORD_LINE_MAX ? (int)lb->length : WORD_LINE_MAX;
     unsigned short *ta = worker_tokens[0], *tb = worker_tokens[1];
-    int na = split_tokens(a, len_a, ta), nb = split_tokens(b, len_b, tb);
+    int na = split_tokens(a, len_a, ta, r->ignore_space), nb = split_tokens(b, len_b, tb, r->ignore_space);
     if (na < 0 || nb < 0)
         return;
 
@@ -795,6 +800,49 @@ static void compute_word_spans(Arena *arena, DiffResult *r)
     }
 }
 
+// With -w git prints unchanged lines from the new file only. `plain` is the same diff without -w: its
+// unchanged and removed lines are the whole old file, in order.
+static void read_old_lines(Arena *arena, DiffResult *r, const char *plain, size_t len)
+{
+    DiffLine *old_lines = arena_push(arena, (size_t)r->line_count * sizeof(DiffLine));
+    CopyMemory(old_lines, r->lines, (size_t)r->line_count * sizeof(DiffLine));
+    unsigned max_len = r->max_line_len;
+    int row = 0, in_hunk = 0;
+    const char *p = plain, *end = plain + len;
+    while (p < end) {
+        const char *line = p;
+        while (p < end && *p != '\n')
+            p++;
+        size_t line_len = (size_t)(p - line);
+        p++;
+        if (line_len > 0 && line[line_len - 1] == '\r')
+            line_len--;
+        if (!in_hunk) {
+            in_hunk = starts_with(line, "@@ -");
+            continue;
+        }
+        if (line_len == 0 || line[0] == '+' || line[0] == '\\')
+            continue;
+        while (row < r->line_count && r->lines[row].kind == LINE_ADDED)
+            row++;
+        // The repo changed between the two runs (the folder watcher reloads the diff), or the file is so
+        // long that git split it into hunks: keep the new file's text.
+        if (row == r->line_count || r->lines[row].kind == LINE_GAP || line[0] == '@')
+            return;
+        old_lines[row].offset = (unsigned)(line + 1 - r->text);
+        old_lines[row].length = (unsigned)(line_len - 1);
+        if (line_len - 1 > max_len)
+            max_len = (unsigned)(line_len - 1);
+        row++;
+    }
+    while (row < r->line_count && r->lines[row].kind == LINE_ADDED)
+        row++;
+    if (row < r->line_count)
+        return;
+    r->old_lines = old_lines;
+    r->max_line_len = max_len;
+}
+
 static void compute_syntax_states(Arena *arena, DiffResult *r)
 {
     // The old and new files are scanned separately: a removed line can open a comment that only
@@ -810,6 +858,12 @@ static void compute_syntax_states(Arena *arena, DiffResult *r)
         int len = (int)line->length;
         switch (line->kind) {
         case LINE_CONTEXT:
+            if (r->old_lines) {
+                const DiffLine *old = &r->old_lines[i];
+                old_state = syntax_scan_line(lang, r->text + old->offset, (int)old->length, old_state, NULL, 0, NULL);
+                new_state = syntax_scan_line(lang, s, len, new_state, NULL, 0, NULL);
+                break;
+            }
             old_state = syntax_scan_line(lang, s, len, old_state, NULL, 0, NULL);
             new_state = r->states[i * 2] == r->states[i * 2 + 1]
                             ? old_state
@@ -853,13 +907,14 @@ static DiffResult *load_diff(const DiffRequest *req)
     r->language = req->language;
     r->language_auto = req->language_auto;
     r->ignore_eol = req->ignore_eol;
+    r->ignore_space = req->ignore_space;
     CopyMemory(r->hashes, req->hashes, sizeof r->hashes);
     if (req->mode == DIFF_UNSTAGED || req->mode == DIFF_UNTRACKED)
         file_stamp(req->root, req->path, worker_path, &r->file_time, &r->file_size);
 
     // Full context, so the whole file is shown with every line marked.
     args[0] = 0;
-    append_wide(args, 4096, req->ignore_eol ? L"diff --ignore-cr-at-eol " : L"diff ");
+    append_wide(args, 4096, req->ignore_space ? L"diff -w " : req->ignore_eol ? L"diff --ignore-cr-at-eol " : L"diff ");
     switch (req->mode) {
     case DIFF_UNTRACKED:
         append_wide(args, 4096, L"--no-index " DIFF_OPTIONS L" -- NUL");
@@ -960,6 +1015,21 @@ static DiffResult *load_diff(const DiffRequest *req)
     }
     r->max_line_no = old_no > new_no ? old_no : new_no;
     build_side_rows(&arena, r);
+    // Diffed again without the ignore option: for the old text of unchanged lines (a file with only added
+    // or only removed lines has none), or, when no lines are left, to see whether the option hid them.
+    int empty = r->line_count == 0 && !r->binary && (req->ignore_space || req->ignore_eol);
+    if (empty || (req->ignore_space && r->added < r->line_count && r->removed < r->line_count)) {
+        for (wchar_t *option = args + 5; *option != L' '; option++)  // after "diff "
+            *option = L' ';
+        if (git_run(&arena, req->root, args, req->mode == DIFF_UNTRACKED ? 3 : 1, &out, &len, r->error, 512) != 0)
+            goto done;
+        if (empty) {
+            for (size_t i = 1; i < len && !r->only_ignored; i++)
+                r->only_ignored = out[i - 1] == '\n' && starts_with(out + i, "@@ -");
+        } else {
+            read_old_lines(&arena, r, out, len);
+        }
+    }
     compute_word_spans(&arena, r);
     if (r->language != LANG_PLAIN)
         compute_syntax_states(&arena, r);
@@ -1117,7 +1187,8 @@ int diff_is_current(const DiffResult *d, const StatusResult *status, const ListR
     return time == d->file_time && size == d->file_size;
 }
 
-void git_request_diff(const StatusResult *status, const ListRow *row, int generation, int language, int ignore_eol)
+void git_request_diff(const StatusResult *status, const ListRow *row, int generation, int language, int ignore_eol,
+                      int ignore_space)
 {
     const FileEntry *f = &status->files[row->file];
     int mode = diff_mode(f, row);
@@ -1138,6 +1209,7 @@ void git_request_diff(const StatusResult *status, const ListRow *row, int genera
     req->language = language == LANG_AUTO ? syntax_language_for_path(f->path) : language;
     req->language_auto = language == LANG_AUTO;
     req->ignore_eol = ignore_eol;
+    req->ignore_space = ignore_space;
     req->x = f->x;
     req->y = f->y;
     copy_hashes(req->hashes, f);

@@ -1,5 +1,37 @@
 # History
 
+## 2026-12-16: ignore whitespace, review fixes (plan: `docs/plans/ignore-whitespace.md`)
+
+Existing features affected:
+- **Empty diff message:** a pure rename, a mode change and an empty new file say "No content changes." instead of "Only
+  whitespace changed." or "Only line endings changed.". Such an empty diff runs `git diff` a second time.
+- **Ignore checkboxes:** a click while a diff is loading, or after a diff error, now reloads the diff. Clicking "Ignore
+  line endings" while "Ignore whitespace" is ticked no longer reloads it.
+- **Scroll position:** toggling either box keeps the same line at the top, not the same row number.
+- **Changed words:** while "Ignore whitespace" is ticked, indentation and other whitespace is not marked as changed.
+- **Syntax picker:** a pick while another file is loading no longer opens that file at the previous file's scroll position.
+
+## 2026-12-16: ignore whitespace, stage 2 (plan: `docs/plans/ignore-whitespace.md`)
+
+Existing features affected:
+- **Side by side:** while "Ignore whitespace" is ticked, unchanged lines on the left show the old file's text, with its
+  own indentation. Unified view shows the new file's text for them.
+- **Selection and copy:** on the left side they take the old text.
+- **Find:** searches the new text of unchanged lines, and highlights the matches on both sides.
+- **Diff time and memory:** `git diff` runs a second time, without `-w`, and its output is kept with the diff. Skipped
+  when the file only has added or only removed lines.
+
+## 2026-12-16: ignore whitespace, stage 1 (plan: `docs/plans/ignore-whitespace.md`)
+
+Existing features affected:
+- **Diff (default changes):** whitespace-only differences (re-indented code) are no longer marked, also in Python and
+  YAML; the +/− counts and Prev/Next follow. Unticking "Ignore whitespace" in the status bar shows them again. The choice
+  lasts for the session.
+- **Side by side:** while it is ticked, unchanged lines on the left show the new file's indentation (until stage 2).
+- **Ignore line endings:** only has an effect while "Ignore whitespace" is unticked.
+- **Empty diff message:** "Only whitespace changed." while the new box is ticked.
+- **Status bar:** the left-hand text is clipped 170 px (96 DPI) earlier.
+
 ## 2026-11-27: file tree view, stage 2: collapse / expand (plan: `docs/plans/file-tree.md`)
 
 Existing features affected:
